@@ -11,7 +11,10 @@ an empty list reference at import time.
 
 import json
 from collections import Counter
-from langchain.tools import tool
+try:
+    from langchain.tools import tool
+except ImportError:
+    from langchain_core.tools import tool
 
 from . import loader                        # import MODULE not variables
 from .loader import QC_COLS, BADGE_ORD, QC_DESCRIPTIONS     # these are constants — safe

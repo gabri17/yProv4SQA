@@ -9,17 +9,63 @@ This version builds nothing at startup — the LLM connection is made
 only when the user asks the first question.
 """
 
+import atexit
 import os
 import re
 import json
+import weakref
+from pathlib import Path
 from langchain_core.messages import (
     HumanMessage, AIMessage, SystemMessage, ToolMessage,
 )
 
+from yprov4agents import (
+    LifecycleStep,
+    ToolInput,
+    ToolOutput,
+    add_ai_agent,
+    add_human_actor,
+    add_responsibility,
+    end_session,
+    export_prov_json,
+    extract_llm_config,
+    extract_llm_response,
+    extract_text,
+    log_end_action,
+    log_memory_record,
+    log_model_response,
+    log_prompt,
+    log_reasoning_trace,
+    log_start_model_inference,
+    log_start_tool,
+    set_tracker,
+    start_session,
+    track_llm_stream,
+    get_active_observer,
+    init_tracking,
+    end_tracking
+)
 
 
 from .tools import ALL_TOOLS
 from .loader import load_provenance
+
+
+def _message_text(message) -> str:
+    """Return the visible text of a LangChain message (``<think>`` blocks stripped)."""
+    return extract_text(message) or ''
+
+
+def _serialize_chat_history(history_messages: list) -> str:
+    """Serialize previous conversation messages for MemoryRecord provenance logging."""
+    serialized = [
+        {
+            'role': getattr(m, 'type', type(m).__name__),
+            'content': _message_text(m),
+        }
+        for m in history_messages
+    ]
+    return json.dumps(serialized, ensure_ascii=False)
 
 
 def _extract_text_tool_calls(content: str, known_tools: set | None = None,
@@ -237,20 +283,64 @@ class ProvAgent:
 
     def __init__(
         self,
-        prov_path:  str,
-        model_name: str  = 'llama3.2',
-        base_url:   str  = 'http://localhost:11434',
-        provider:   str  = 'ollama',
-        api_key:    str  = None,
+        prov_path:          str,
+        model_name:         str   = 'llama3.2',
+        base_url:           str   = 'http://localhost:11434',
+        provider:           str   = 'ollama',
+        api_key:            str   = None,
+        prov_output_dir:    str   = './Agent_provenance',
+        human_label:        str   = 'User',
+        human_role:         str   = 'Developer / Researcher',
+        enable_telemetry:   bool  = True,
+        telemetry_interval: float = 0.5,
     ):
+        # Initialize telemetry state first so __del__ is safe even if __init__ fails early
+        self._prov_output_dir     = prov_output_dir
+        self._telemetry_dir       = Path(prov_output_dir) / 'telemetry_tracking'
+        self._telemetry_json_path = self._telemetry_dir / 'telemetry_provenance.json'
+        self._telemetry_observer  = None
+        self._telemetry_closed    = True
+        self._telemetry_artifacts = None
+
         load_provenance(prov_path)
-        self._model_name = model_name
-        self._base_url   = base_url
-        self._provider   = provider.lower()
-        self._api_key    = api_key or os.environ.get('GOOGLE_API_KEY')
-        self._llm        = None   # created lazily on first ask()
+        self._model_name      = model_name
+        self._base_url        = base_url
+        self._provider        = provider.lower()
+        self._api_key         = api_key or os.environ.get('GOOGLE_API_KEY')
+        self._llm             = None   # created lazily on first ask()
+        self._human_label     = human_label
+        self._human_role      = human_role
+        self._session_counter = 0
         self.chat_history: list = []
         print(f"[agent] provider={self._provider}  model={model_name}")
+
+        if enable_telemetry:
+            # Close any stale process-level observer (e.g. when re-instantiating in web mode)
+            if get_active_observer is not None:
+                existing = get_active_observer()
+                if existing is not None and existing.is_running:
+                    try:
+                        end_tracking(observer=existing)
+                    except Exception:
+                        pass
+
+            self._telemetry_dir.mkdir(parents=True, exist_ok=True)
+            disk_path = Path(self._prov_output_dir).resolve().anchor or '/'
+            self._telemetry_observer = init_tracking(
+                interval_seconds=telemetry_interval,
+                disk_path=disk_path,
+                output_path=self._telemetry_json_path,
+            )
+            self._telemetry_closed = False
+
+            weak_self = weakref.ref(self)
+
+            def _atexit_close() -> None:
+                inst = weak_self()
+                if inst is not None:
+                    inst.close()
+
+            atexit.register(_atexit_close)
 
     def _get_llm(self):
         """Return the LLM with tools bound, creating it on first call."""
@@ -294,12 +384,13 @@ class ProvAgent:
             self._llm = llm.bind_tools(ALL_TOOLS)
         return self._llm
 
-    def ask(self, question: str, on_token=None) -> dict:
+    def ask(self, question: str, on_token=None, prov_export_path: str = None) -> dict:
         """
         Ask one question. Returns dict:
             answer     : str   — final agent answer
             tool_calls : list  — [{tool, input, output}, ...]
             steps      : int   — number of tool calls made
+            prov_path  : str   — path to exported W3C PROV-JSON document
 
         on_token: optional callable(str) — called with each text chunk as
                   the model streams the final answer.  When provided, the
@@ -416,104 +507,284 @@ class ProvAgent:
             guided_question = question
 
         # Trim history to avoid growing context blowing up token count
+        prior_history = self.chat_history[-HISTORY_WINDOW:]
         messages = (
             [SystemMessage(content=SYSTEM_PROMPT)]
-            + self.chat_history[-HISTORY_WINDOW:]
+            + prior_history
             + [HumanMessage(content=guided_question)]
         )
 
+        # ── Provenance: begin AgentSession before executing loop ──────────
+        self._session_counter += 1
+        set_tracker(None)
+        human_actor = add_human_actor(
+            label=self._human_label,
+            role=self._human_role,
+        )
+        ai_agent = add_ai_agent(
+            label='ProvAgent',
+            role='SQA Provenance Analyst',
+            framework='langchain',
+        )
+        add_responsibility(delegate=ai_agent, responsible=human_actor)
+        start_session(
+            session_label=f'ProvAgent_Session_{self._session_counter}',
+            description=f'SQA provenance query: {question[:120]}',
+            agent=ai_agent,
+            payload_storage_dir=self._prov_output_dir
+        )
+
+        prompt_artifact = log_prompt(
+            label='user_prompt',
+            user_prompt=guided_question,
+            system_prompt=SYSTEM_PROMPT,
+            description='User question and system prompt',
+            agent=human_actor,
+        )
+        iter0_inputs = [prompt_artifact]
+        if prior_history:
+            memory_artifact = log_memory_record(
+                label='conversation_history',
+                description=_serialize_chat_history(prior_history),
+                agent=ai_agent,
+            )
+            iter0_inputs.append(memory_artifact)
+
         tool_calls_log: list[dict] = []
         response = AIMessage(content='')
+        prev_tool_actions: list = []
+        prev_tool_outputs: list = []
+        final_model_response_artifact = None
+        session_ended = False
 
-        for _ in range(MAX_ITERATIONS):
-            try:
-                if on_token:
-                    # Stream chunks; display content live, accumulate for tool detection
-                    chunks = []
-                    tool_call_seen = False
-                    for chunk in llm.stream(messages):
-                        chunks.append(chunk)
-                        if getattr(chunk, 'tool_calls', None):
-                            tool_call_seen = True
-                        # Only stream text to user when no tool call is being built
-                        if chunk.content and not tool_call_seen:
-                            on_token(chunk.content)
-                    # Merge all chunks into one AIMessage
-                    response = chunks[0] if chunks else AIMessage(content='')
-                    for c in chunks[1:]:
-                        try:
-                            response = response + c
-                        except Exception:
-                            # chunk merge failed — carry on with what we have
-                            break
-                else:
-                    response = llm.invoke(messages)
-            except Exception as exc:
-                msg = str(exc)
-                if 'connect' in msg.lower() or 'connection' in msg.lower() or 'refused' in msg.lower():
-                    raise ConnectionError(
-                        f"Ollama lost connection at {self._base_url} — "
-                        "is it still running? Try: ollama serve"
-                    ) from exc
-                raise
+        try:
+            for iteration in range(MAX_ITERATIONS):
+                llm_inputs = iter0_inputs if iteration == 0 else prev_tool_outputs
+                llm_prev_actions = [] if iteration == 0 else prev_tool_actions
 
-            messages.append(response)
-
-            # Prefer structured tool_calls; fall back to parsing text for
-            # models that output JSON in their content instead of via the
-            # function-calling protocol (e.g. smaller Ollama models).
-            tool_calls = list(getattr(response, 'tool_calls', None) or [])
-            if not tool_calls:
-                tool_calls = _extract_text_tool_calls(
-                    getattr(response, 'content', '') or '',
-                    known_tools=set(_TOOL_MAP.keys()),
-                    hint_tool=hint_tool,
+                llm_action = log_start_model_inference(
+                    label=f'llm_inference_{iteration}',
+                    step_type=LifecycleStep.PLAN,
+                    feedback_loop_iteration=iteration,
+                    model_id=self._model_name,
+                    model_provider=self._provider,
+                    inference_config=extract_llm_config(self._llm),
+                    agent=ai_agent,
+                    inputs=llm_inputs,
+                    prev_actions=llm_prev_actions,
                 )
-                # Filter to known tools only — ignore any hallucinated names
-                tool_calls = [tc for tc in tool_calls if tc['name'] in _TOOL_MAP]
 
-            if not tool_calls:
-                break   # model is done — final answer ready
+                try:
+                    if on_token:
+                        # Stream chunks; display content live, accumulate for tool detection
+                        chunks = []
+                        tool_call_seen = False
+                        for chunk in track_llm_stream(llm_action, llm.stream(messages)):
+                            chunks.append(chunk)
+                            if getattr(chunk, 'tool_calls', None):
+                                tool_call_seen = True
+                            # Only stream text to user when no tool call is being built
+                            if not tool_call_seen:
+                                chunk_text = _message_text(chunk)
+                                if chunk_text:
+                                    on_token(chunk_text)
+                        # Merge all chunks into one AIMessage
+                        response = chunks[0] if chunks else AIMessage(content='')
+                        for c in chunks[1:]:
+                            try:
+                                response = response + c
+                            except Exception:
+                                # chunk merge failed — carry on with what we have
+                                #print("error merging chunks")
+                                break
 
-            # Execute each tool call, truncate output to keep tokens low
-            for tc in tool_calls:
-                name    = tc.get('name', '')
-                args    = tc.get('args', {})
-                tc_id   = tc.get('id',   '')
-                tool    = _TOOL_MAP.get(name)
+                        #print("---start response----")
+                        #print(response)
+                        #print("---end response----")
 
-                # Resolve __positional__ placeholder (Format 3 function-call style).
-                # Find the tool's first real parameter name and remap.
-                if args and '__positional__' in args and tool is not None:
-                    try:
-                        schema_props = tool.args_schema.schema().get('properties', {})
-                        first_param  = next(iter(schema_props), None)
-                        if first_param:
-                            args = {first_param: args['__positional__']}
-                    except Exception:
-                        args = {}
+                    else:
+                        response = llm.invoke(messages)
+                except Exception as exc:
+                    err_resp = log_model_response(
+                        label=f'model_response_{iteration}_error',
+                        response_content=str(exc),
+                        finish_reason='error',
+                        agent=ai_agent,
+                        is_output_from=llm_action,
+                    )
+                    log_end_action(llm_action, outputs=[err_resp])
+                    msg = str(exc)
+                    if 'connect' in msg.lower() or 'connection' in msg.lower() or 'refused' in msg.lower():
+                        raise ConnectionError(
+                            f"Ollama lost connection at {self._base_url} — "
+                            "is it still running? Try: ollama serve"
+                        ) from exc
+                    raise
 
-                output  = tool.invoke(args) if tool else f"Unknown tool: {name}"
-                out_str = str(output)
+                messages.append(response)
 
-                tool_calls_log.append({
-                    'tool':   name,
-                    'input':  args,
-                    'output': out_str[:2500] + ('...' if len(out_str) > 2500 else ''),
-                })
+                # Provider-agnostic extraction of text, thinking, tool calls,
+                # finish reason and token usage.
+                resp_info = extract_llm_response(response)
+                response_text = resp_info.text or ''
 
-                # Truncate before sending to LLM — reduces next-round token count
-                truncated = out_str[:TOOL_OUT_LIMIT]
-                if len(out_str) > TOOL_OUT_LIMIT:
-                    truncated += f'\n[... {len(out_str) - TOOL_OUT_LIMIT} chars omitted]'
+                # Prefer structured tool_calls; fall back to parsing text for
+                # models that output JSON in their content instead of via the
+                # function-calling protocol (e.g. smaller Ollama models).
+                tool_calls = list(resp_info.tool_calls)
+                if not tool_calls:
+                    tool_calls = _extract_text_tool_calls(
+                        response_text,
+                        known_tools=set(_TOOL_MAP.keys()),
+                        hint_tool=hint_tool,
+                    )
+                    # Filter to known tools only — ignore any hallucinated names
+                    tool_calls = [tc for tc in tool_calls if tc['name'] in _TOOL_MAP]
 
-                messages.append(ToolMessage(
-                    content      = truncated,
-                    tool_call_id = tc_id,
-                    name         = name,
-                ))
+                if not tool_calls:
+                    llm_action.step_type = LifecycleStep.RESPOND
 
-        answer = getattr(response, 'content', '') or ''
+                llm_outputs = []
+                if resp_info.thinking:
+                    rt_art = log_reasoning_trace(
+                        label=f'reasoning_trace_{iteration}',
+                        reasoning_trace=resp_info.thinking,
+                        agent=ai_agent,
+                        is_output_from=llm_action,
+                    )
+                    llm_outputs.append(rt_art)
+
+                model_resp_art = log_model_response(
+                    label=f'model_response_{iteration}',
+                    response_content=response_text,
+                    tools_to_call=[tc.get('name', '') for tc in tool_calls if tc.get('name')],
+                    finish_reason=resp_info.finish_reason,
+                    agent=ai_agent,
+                    is_output_from=llm_action,
+                )
+                llm_outputs.append(model_resp_art)
+
+                log_end_action(
+                    llm_action,
+                    outputs=llm_outputs,
+                    action_attrs=resp_info.usage,
+                )
+                final_model_response_artifact = model_resp_art
+
+                if not tool_calls:
+                    break   # model is done — final answer ready
+
+                prev_tool_actions = []
+                prev_tool_outputs = []
+
+                # Execute each tool call, truncate output to keep tokens low
+                for tc in tool_calls:
+                    name    = tc.get('name', '')
+                    args    = tc.get('args', {})
+                    tc_id   = tc.get('id',   '')
+                    tool    = _TOOL_MAP.get(name)
+
+                    # Resolve __positional__ placeholder (Format 3 function-call style).
+                    # Find the tool's first real parameter name and remap.
+                    if args and '__positional__' in args and tool is not None:
+                        try:
+                            schema_props = tool.args_schema.schema().get('properties', {})
+                            first_param  = next(iter(schema_props), None)
+                            if first_param:
+                                args = {first_param: args['__positional__']}
+                        except Exception:
+                            args = {}
+
+                    tool_input_art = ToolInput(
+                        label=f'{name}_input_{iteration}',
+                        description=f'Arguments for tool {name}',
+                        arguments=args if isinstance(args, dict) else {'input': args},
+                        agent=ai_agent,
+                    )
+                    tool_action = log_start_tool(
+                        label=f'tool_{name}_{iteration}',
+                        step_type=LifecycleStep.ACT,
+                        feedback_loop_iteration=iteration,
+                        tool_name=name,
+                        description=f'Invoke SQA provenance tool {name}',
+                        agent=ai_agent,
+                        inputs=[tool_input_art],
+                        prev_actions=[llm_action],
+                    )
+
+                    if tool is not None:
+                        try:
+                            output = tool.invoke(args)
+                            tool_status = 'success'
+                        except Exception as exc:
+                            err_out = ToolOutput(
+                                label=f'{name}_output_{iteration}',
+                                description=f'Error from tool {name}',
+                                result=str(exc),
+                                status='error',
+                                agent=ai_agent,
+                            )
+                            log_end_action(tool_action, outputs=[err_out])
+                            raise
+                    else:
+                        output = f"Unknown tool: {name}"
+                        tool_status = 'error'
+
+                    out_str = str(output)
+                    tool_output_art = ToolOutput(
+                        label=f'{name}_output_{iteration}',
+                        description=f'Output from tool {name}',
+                        result=out_str,
+                        status=tool_status,
+                        agent=ai_agent,
+                    )
+                    log_end_action(tool_action, outputs=[tool_output_art])
+                    prev_tool_actions.append(tool_action)
+                    prev_tool_outputs.append(tool_output_art)
+
+                    tool_calls_log.append({
+                        'tool':   name,
+                        'input':  args,
+                        'output': out_str[:2500] + ('...' if len(out_str) > 2500 else ''),
+                    })
+
+                    # Truncate before sending to LLM — reduces next-round token count
+                    truncated = out_str[:TOOL_OUT_LIMIT]
+                    if len(out_str) > TOOL_OUT_LIMIT:
+                        truncated += f'\n[... {len(out_str) - TOOL_OUT_LIMIT} chars omitted]'
+
+                    messages.append(ToolMessage(
+                        content      = truncated,
+                        tool_call_id = tc_id,
+                        name         = name,
+                    ))
+
+            # ── Provenance: end AgentSession & export PROV-JSON ───────────
+            end_session(
+                artifact=final_model_response_artifact,
+                output_justification=(
+                    f'Answered user question in {len(tool_calls_log)} tool call(s). Tools invoked {[entry.get("tool") for entry in tool_calls_log if "tool" in entry]}'
+                ),
+            )
+            session_ended = True
+            target_path = (
+                Path(prov_export_path)
+                if prov_export_path
+                else Path(self._prov_output_dir) / f'agent_prov_session_{self._session_counter}.json'
+            )
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            exported_path = export_prov_json(target_path, indent=2)
+        finally:
+            if not session_ended:
+                try:
+                    end_session(
+                        artifact=final_model_response_artifact,
+                        output_justification='Session terminated due to an error during execution.',
+                    )
+                except Exception:
+                    pass
+
+        answer = _message_text(response)
 
         # Persist only Human + final AI messages — strip ToolMessages and
         # intermediate AIMessages that carried tool calls.  This keeps history
@@ -528,9 +799,50 @@ class ProvAgent:
             'answer':     answer,
             'tool_calls': tool_calls_log,
             'steps':      len(tool_calls_log),
+            'prov_path':  str(exported_path),
         }
 
     def reset(self) -> None:
         """Clear conversation history (LLM binding is kept)."""
         self.chat_history = []
         print('[agent] Conversation reset.')
+
+    def close(self) -> dict | None:
+        """
+        Stop continuous telemetry tracking and export ``telemetry_provenance.json``
+        inside ``<prov_output_dir>/telemetry_tracking/``.
+
+        Idempotent — safe to call multiple times (e.g. via ``with``, ``atexit``,
+        and ``__del__``).
+        """
+        if self._telemetry_closed or self._telemetry_observer is None:
+            return self._telemetry_artifacts
+
+        self._telemetry_closed = True
+        self._telemetry_dir.mkdir(parents=True, exist_ok=True)
+
+        telemetry_prov_path = end_tracking(
+            path=self._telemetry_json_path,
+            observer=self._telemetry_observer,
+            capture_final=True,
+        )
+        print(f"[telemetry] Exported telemetry provenance to: {telemetry_prov_path}")
+
+        self._telemetry_artifacts = {
+            'telemetry_prov_path': str(telemetry_prov_path),
+        }
+        return self._telemetry_artifacts
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+        return False
+
+    def __del__(self):
+        if not getattr(self, '_telemetry_closed', True):
+            try:
+                self.close()
+            except Exception:
+                pass
