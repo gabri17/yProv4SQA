@@ -1,9 +1,15 @@
 from itertools import count
 from pathlib import Path
 import sys
+import os
+from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from yprov4sqa.agent import ProvAgent
+
+load_dotenv(".env")
+API_KEY = os.environ.get("API_KEY")
+
 
 prov_file = "prov_output.json"
 if not Path(prov_file).exists():
@@ -21,7 +27,7 @@ with ProvAgent(
     prov_file,
     provider="google",
     model_name="gemini-3.5-flash-lite",
-    api_key="AQ.Ab8RN6IA-1dDOheji6EaYa3QysX6NxjV7f9L5PcFX9Ftmu7UhA",
+    api_key=API_KEY,
     prov_output_dir=out_dir,
     telemetry_interval=0.5,
 ) as agent:
