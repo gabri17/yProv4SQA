@@ -16,3 +16,6 @@ response_data_gemini.json
 /Agent_provenance_Interactive
 /Agent_provenance_Interactive_TRACKED
 /Agent_provenance_Interactive_TRACKED_2
+
+.venv
+yprov4sqa.egg-info

@@ -21,12 +21,15 @@ def on_token(text: str) -> None:
     print(text, end="", flush=True)
 
 
-out_dir = "Agent_provenance_Interactive_TRACKED_2"
+out_dir = "Agent_provenance_Interactive_TRACKED_OLLAMA"
 
 with ProvAgent(
     prov_file,
-    provider="google",
-    model_name="gemini-3.5-flash-lite",
+    #provider="google",
+    provider="ollasma",
+    #model_name="gemini-3.5-flash-lite",
+    #model_name="llama3.2:3b",
+    model_name="llama3.3:70b",
     api_key=API_KEY,
     prov_output_dir=out_dir,
     telemetry_interval=0.5,
