@@ -375,13 +375,17 @@ class ProvAgent:
                 llm = ChatOllama(
                     model              = self._model_name,
                     base_url           = self._base_url,
-                    temperature        = 0,
-                    num_ctx            = 4096,
-                    num_predict        = 2048,
+                    reasoning          = True,
+                    temperature        = 0.5,
+                    num_ctx            = 16384,
+                    num_predict        = 4096,
                     keep_alive         = -1,
                     sync_client_kwargs = {'timeout': 600},
                 )
             self._llm = llm.bind_tools(ALL_TOOLS)
+            #print("---START LLM---")
+            #print(self._llm)
+            #print("---END LLM---")
         return self._llm
 
     def ask(self, question: str, on_token=None, prov_export_path: str = None) -> dict:
@@ -622,6 +626,12 @@ class ProvAgent:
                     raise
 
                 messages.append(response)
+
+                #print("---START RESPONSE---")
+                #print(response)
+                #print("----FORMATTED----")
+                #print(extract_llm_response(response))
+                #print("---END RESPONSE---")
 
                 # Provider-agnostic extraction of text, thinking, tool calls,
                 # finish reason and token usage.

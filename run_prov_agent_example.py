@@ -24,8 +24,8 @@ question, out_dir = "What caused the latest regression?", "Agent_provenance"
 
 
 agent = ProvAgent(prov_file,
-                  provider="google",
-                  model_name="gemini-3.5-flash-lite",
+                  provider="ollama",
+                  model_name="qwen3:8b",
                   api_key=API_KEY,
                   prov_output_dir=out_dir)
 
