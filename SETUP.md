@@ -2,7 +2,7 @@ python -m venv .venv
 source .venv/bin/activate
 pip install -e .[all]
 pip install -e /path/to/yprov4agents[all]
-pip install -e ../yprov4agenticai/yprov4agents/
+pip install -e ../yprov4agents[all]
 
 HPC:
 module load CUDA/12.4.0

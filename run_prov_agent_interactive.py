@@ -30,6 +30,7 @@ with ProvAgent(
     #model_name="gemini-3.5-flash-lite",
     #model_name="llama3.2:3b",
     #model_name="llama3.3:70b",
+    #model_name="qwen3:8b",
     model_name="qwen3:32b",
     api_key=API_KEY,
     prov_output_dir=out_dir,
