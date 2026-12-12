@@ -304,6 +304,7 @@ class ProvAgent:
         self._telemetry_artifacts = None
 
         load_provenance(prov_path)
+        self._prov_path = prov_path
         self._model_name      = model_name
         self._base_url        = base_url
         self._provider        = provider.lower()
@@ -550,7 +551,7 @@ class ProvAgent:
         original_artifact = log_artifact(
             label = 'provenance_file',
             description="Provenance file loaded as background",
-            filename=self.prov_path,
+            filename=self._prov_path,
         )
         iter0_inputs = [prompt_artifact, original_artifact]
         if prior_history:
