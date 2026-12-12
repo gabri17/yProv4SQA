@@ -35,6 +35,7 @@ from yprov4agents import (
     log_memory_record,
     log_model_response,
     log_prompt,
+    log_artifact,
     log_reasoning_trace,
     log_start_model_inference,
     log_start_tool,
@@ -546,7 +547,12 @@ class ProvAgent:
             description='User question and system prompt',
             agent=human_actor,
         )
-        iter0_inputs = [prompt_artifact]
+        original_artifact = log_artifact(
+            label = 'provenance_file',
+            description="Provenance file loaded as background",
+            filename=self.prov_path,
+        )
+        iter0_inputs = [prompt_artifact, original_artifact]
         if prior_history:
             memory_artifact = log_memory_record(
                 label='conversation_history',

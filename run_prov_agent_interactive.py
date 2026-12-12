@@ -21,7 +21,7 @@ def on_token(text: str) -> None:
     print(text, end="", flush=True)
 
 
-out_dir = "USE_CASE_FULL_QWEN3_32B"
+out_dir = "USE_CASE_FULL_QWEN3_32B_SIMPLER_INTERACTION"
 
 with ProvAgent(
     prov_file,
