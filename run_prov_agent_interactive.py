@@ -21,7 +21,7 @@ def on_token(text: str) -> None:
     print(text, end="", flush=True)
 
 
-out_dir = "USE_CASE_FULL"
+out_dir = "USE_CASE_FULL_QWEN3_32B"
 
 with ProvAgent(
     prov_file,
@@ -30,7 +30,7 @@ with ProvAgent(
     #model_name="gemini-3.5-flash-lite",
     #model_name="llama3.2:3b",
     #model_name="llama3.3:70b",
-    model_name="qwen3:8b",
+    model_name="qwen3:32b",
     api_key=API_KEY,
     prov_output_dir=out_dir,
     telemetry_interval=0.5,
