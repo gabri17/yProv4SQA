@@ -26,10 +26,11 @@ out_dir = "Agent_provenance_Interactive_TRACKED_OLLAMA"
 with ProvAgent(
     prov_file,
     #provider="google",
-    provider="ollasma",
+    provider="ollama",
     #model_name="gemini-3.5-flash-lite",
     #model_name="llama3.2:3b",
-    model_name="llama3.3:70b",
+    #model_name="llama3.3:70b",
+    model_name="qwen3:8b",
     api_key=API_KEY,
     prov_output_dir=out_dir,
     telemetry_interval=0.5,

@@ -535,7 +535,8 @@ class ProvAgent:
             session_label=f'ProvAgent_Session_{self._session_counter}',
             description=f'SQA provenance query: {question[:120]}',
             agent=ai_agent,
-            payload_storage_dir=self._prov_output_dir
+            payload_storage_dir=self._prov_output_dir,
+            custom_prices={'input_mtok': 0.47, 'output_mtok': 0.47}
         )
 
         prompt_artifact = log_prompt(
