@@ -21,7 +21,7 @@ def on_token(text: str) -> None:
     print(text, end="", flush=True)
 
 
-out_dir = "Agent_provenance_Interactive_TRACKED_OLLAMA"
+out_dir = "USE_CASE_FULL"
 
 with ProvAgent(
     prov_file,
