@@ -34,3 +34,10 @@ INFO ABOUT NODES:
 - qstat -q: queues status
 
 - free -h see the ram
+
+
+PASS & COMPRESSS
+scp -r gabriele.volani@hpc3-login0.unitn.it:/home/gabriele.volani/yProv4SQA/USE_CASE_FULL_QWEN3_32B_SIMPLER_INTERACTION/ .
+- Compress: tar cvzf USE_CASE_FULL_QWEN3_32B_SIMPLER_INTERACTION.tgz USE_CASE_FULL_QWEN3_32B_SIMPLER_INTERACTION/
+
+scp -r gabriele.volani@hpc3-login0.unitn.it:/home/gabriele.volani/yProv4SQA/USE_CASE_FULL_QWEN3_32B/ .
