@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import os
 from dotenv import load_dotenv
+from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from yprov4sqa.agent import ProvAgent
@@ -21,7 +22,9 @@ def on_token(text: str) -> None:
     print(text, end="", flush=True)
 
 
-out_dir = "USE_CASE_FULL_QWEN3_32B_SIMPLER_INTERACTION"
+today = datetime.today().strftime('%Y-%m-%d %H:%M:%S')
+
+out_dir = f"USE_CASE_FULL_QWEN3_32B_SIMPLER_INTERACTION_{today}"
 
 with ProvAgent(
     prov_file,
